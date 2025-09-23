@@ -30,12 +30,12 @@ sudo hb-shell
 
 ## **< NB > Go to the homebridge home folder and install the repo**
 ```
-cd
+cd /var/lib/homebridge
 git clone https://github.com/d0n13/automation.git 
 cd automation/accessories/Gate
 ```
 
-Modify the folder permissions so that you can edit the files in vscode
+Modify the folder permissions so that you can edit the files in vscode (may not be needed)
 
 ```
 chmod -R ugo+rwx *
@@ -49,10 +49,13 @@ npm install
 npm run build
 ```
 
-Link the dev folder to the homebride node_modules. The plugin should now be available in the homebridge UI
+Link the dev folder to the homebride node_modules. ONe of the following commands should work
+The plugin should now be available in the homebridge UI after restarting the UI
 
 ```
-sudo ln -s /home/homebridge/automation/accessories/Gate /var/lib/homebridge/node_modules/homebridge-sea-entrance-gate
+npm link
+OR
+sudo ln -s /var/lib/homebridge/automation/accessories/Gate /var/lib/homebridge/node_modules/homebridge-sea-entrance-gate
 ```
 Restart the UI and the plugin should be available in the UI
 
