@@ -24,13 +24,14 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
   private currentState;
   private targetState;
+  private debug = false; // set to true to enable raw pin debug logs
 
-  constructor(hap: HAP, log: Logging, name: string) {
+  constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
     this.hap = hap;
     this.log = log;
     this.name = name;
-    this.gate = new GateController(log);
+    this.gate = gate;
     this.gateService = new hap.Service.GarageDoorOpener(name);
     this.currentState = hap.Characteristic.CurrentDoorState.CLOSED;
     this.targetState = hap.Characteristic.TargetDoorState.CLOSED;
@@ -58,6 +59,12 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   private monitorValue() {
 
     setInterval(() => {
+
+      if (this.debug) {
+        const rawOpen = this.gate.getRawOpenPin();
+        const rawClosed = this.gate.getRawClosedPin();
+        this.log.debug(`Raw pins - OPEN: ${rawOpen}, CLOSED: ${rawClosed}`);
+      }
 
       let state;
 
@@ -117,27 +124,31 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     return this.targetState ;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  setTargetGateState() {
+  setTargetGateState(value: CharacteristicValue) {
+    // value will be hap.Characteristic.TargetDoorState.OPEN (0) or CLOSED (1)
+    const target = Number(value);
 
-    if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSED) {
+    // Store the requested target state so monitorValue can infer OPENING/CLOSING
+    this.targetState = target as number;
 
-      this.log.info('Gate is Opening');
-      this.currentState = this.hap.Characteristic.CurrentDoorState.OPENING;
-      this.gate.start();
-
-      this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState)
-        .updateValue(this.currentState);
-
-    } else if(this.currentState === this.hap.Characteristic.CurrentDoorState.OPEN) {
-
-      this.log.info('Gate is Closing');
-
-      this.currentState = this.hap.Characteristic.CurrentDoorState.CLOSING;
-      this.gate.start();
-
-      this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState)
-        .updateValue(this.currentState);
+    if (target === this.hap.Characteristic.TargetDoorState.OPEN) {
+      if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSED ||
+          this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
+          this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
+        this.log.info('Gate requested to Open');
+        this.currentState = this.hap.Characteristic.CurrentDoorState.OPENING;
+        this.gate.start();
+        this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
+      }
+    } else if (target === this.hap.Characteristic.TargetDoorState.CLOSED) {
+      if (this.currentState === this.hap.Characteristic.CurrentDoorState.OPEN ||
+          this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
+          this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
+        this.log.info('Gate requested to Close');
+        this.currentState = this.hap.Characteristic.CurrentDoorState.CLOSING;
+        this.gate.start();
+        this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
+      }
     }
   }
 
@@ -164,30 +175,26 @@ export class GateHoldAccessory implements AccessoryPlugin {
   private readonly informationService: Service;
   private readonly gate: GateController;
 
-  constructor(hap: HAP, log: Logging, name: string) {
+  constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
     this.log = log;
     this.name = name;
-    this.gate = new GateController(log);
+    this.gate = gate;
 
     this.switchService = new hap.Service.Switch(name);
 
     this.switchService.getCharacteristic(hap.Characteristic.On)
       .on(CharacteristicEventTypes.GET, (callback: CharacteristicGetCallback) => {
-
-        this.log.debug('Gate hold is ' + this.holdSwitch? 'OFF': 'ON');
+        this.log.debug('Gate hold is ' + (this.holdSwitch ? 'ON' : 'OFF'));
         callback(undefined, this.holdSwitch);
       })
       .on(CharacteristicEventTypes.SET, (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
-
         try {
-
-          this.holdSwitch = !this.holdSwitch;
-          this.log.debug('Setting Gate hold to ' + this.holdSwitch? 'ON': 'OFF');
+          // Use the provided value rather than toggling
+          this.holdSwitch = !!value;
+          this.log.debug('Setting Gate hold to ' + (this.holdSwitch ? 'ON' : 'OFF'));
           this.gate.hold(this.holdSwitch);
-
         } catch (error) {
-
           log.error('rpio failed: ' + error);
         }
 
@@ -219,11 +226,11 @@ export class GateLightAccessory implements AccessoryPlugin {
   private readonly informationService: Service;
   private readonly gate: GateController;
 
-  constructor(hap: HAP, log: Logging, name: string) {
+  constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
     this.log = log;
     this.name = name;
-    this.gate = new GateController(log);
+    this.gate = gate;
 
     this.switchService = new hap.Service.Lightbulb(name);
 
