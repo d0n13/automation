@@ -2,6 +2,7 @@ import { API, HAP, StaticPlatformPlugin, Logging, AccessoryPlugin, PlatformConfi
 import { DrivewayLightsAccessory } from './DrivewayLightsAccessory';
 import { AUXLightAccessory } from './AUXLightsAccessory';
 import { GateOpenerAccessory, GateLightAccessory, GateHoldAccessory} from './GateOpenerAccessory';
+import { GateController } from './gateController';
 
 /**
  * HomebridgePlatform
@@ -23,7 +24,6 @@ export class SEAGateHomebridgePlatform implements StaticPlatformPlugin {
   constructor(log: Logging, config: PlatformConfig, api: API) {
     this.log = log;
     this.hap = api.hap;
-
     log.info('SEA Gate System and lights initialised');
   }
 
@@ -35,13 +35,15 @@ export class SEAGateHomebridgePlatform implements StaticPlatformPlugin {
    */
   accessories(callback: (foundAccessories: AccessoryPlugin[]) => void): void {
 
-    callback([
+    // Create a single GateController instance shared by all gate-related accessories
+    const gateController = new GateController(this.log);
 
-      new GateLightAccessory(this.hap, this.log, 'Gate Lights'),
+    callback([
+      new GateLightAccessory(this.hap, this.log, 'Gate Lights', gateController),
       new DrivewayLightsAccessory(this.hap, this.log, 'Driveway Lights'),
       new AUXLightAccessory(this.hap, this.log, 'Auxiliary Lights'),
-      new GateOpenerAccessory(this.hap, this.log, 'Gate'),
-      new GateHoldAccessory(this.hap, this.log, 'Gate Hold' ),
+      new GateOpenerAccessory(this.hap, this.log, 'Gate', gateController),
+      new GateHoldAccessory(this.hap, this.log, 'Gate Hold', gateController),
       // new GatePedestrianAccessory(this.hap, this.log, 'Pedestrian Hold'),
     ]);
   }
