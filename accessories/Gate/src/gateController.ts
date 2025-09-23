@@ -21,6 +21,11 @@ export class GateController {
   private readonly name ='Gate Controller';
   private readonly log: Logging;
   private readonly mcp: mcp23009;
+  
+  // Convert library boolean readings into numeric levels for consistent comparisons
+  private normalizePinValue(raw: number | boolean): number {
+    return typeof raw === 'boolean' ? (raw ? HIGH : LOW) : raw;
+  }
 
   /**
    * Constructor
@@ -106,17 +111,40 @@ export class GateController {
   }
 
   isOpen(): boolean {
-
-    return this.mcp.pinRead(OPEN);
+    // The SEA controller input is considered active when HIGH.
+    // Return true when the 'OPEN' input is active.
+    const rawValue = this.normalizePinValue(this.mcp.pinRead(OPEN));
+    return rawValue === HIGH;
   }
 
   isClosed(): boolean {
-
-    return this.mcp.pinRead(CLOSED);
+    // The SEA controller input is considered active when HIGH.
+    // Return true when the 'CLOSED' input is active.
+    const rawValue = this.normalizePinValue(this.mcp.pinRead(CLOSED));
+    return rawValue === HIGH;
   }
 
   getGatePostLightsState(): boolean {
     // Read the current state of the gate post lights from hardware
     return rpio.read(GPIO_GATE_LIGHTS) === HIGH;
+  }
+
+  // Expose raw pin reads for debugging (0 or 1)
+  getRawOpenPin(): number {
+    try {
+      return this.normalizePinValue(this.mcp.pinRead(OPEN));
+    } catch (error) {
+      this.log.error(this.name + ': Failed to read OPEN pin: ' + error);
+      return -1;
+    }
+  }
+
+  getRawClosedPin(): number {
+    try {
+      return this.normalizePinValue(this.mcp.pinRead(CLOSED));
+    } catch (error) {
+      this.log.error(this.name + ': Failed to read CLOSED pin: ' + error);
+      return -1;
+    }
   }
 }
