@@ -32,6 +32,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     this.log = log;
     this.name = name;
     this.gate = gate;
+    this.gate.setMovementListener(this.handleGateMovement.bind(this));
     this.gateService = new hap.Service.GarageDoorOpener(name);
     this.currentState = hap.Characteristic.CurrentDoorState.CLOSED;
     this.targetState = hap.Characteristic.TargetDoorState.CLOSED;
@@ -54,6 +55,32 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       .setCharacteristic(hap.Characteristic.SerialNumber, '3771fca0-8785-11ec-9a36-771ed0c01cd3')
       .setCharacteristic(hap.Characteristic.FirmwareRevision, version)
       .setCharacteristic(hap.Characteristic.Model, name);
+  }
+
+  private handleGateMovement(direction: 'opening' | 'closing') {
+
+    const desiredCurrent = direction === 'opening'
+      ? this.hap.Characteristic.CurrentDoorState.OPENING
+      : this.hap.Characteristic.CurrentDoorState.CLOSING;
+
+    const desiredTarget = direction === 'opening'
+      ? this.hap.Characteristic.TargetDoorState.OPEN
+      : this.hap.Characteristic.TargetDoorState.CLOSED;
+
+    if (this.currentState !== desiredCurrent) {
+      this.log.debug('Gate movement initiated: ' + direction);
+      this.currentState = desiredCurrent;
+      this.gateService
+        .getCharacteristic(this.hap.Characteristic.CurrentDoorState)
+        .updateValue(this.currentState);
+    }
+
+    if (this.targetState !== desiredTarget) {
+      this.targetState = desiredTarget;
+      this.gateService
+        .getCharacteristic(this.hap.Characteristic.TargetDoorState)
+        .updateValue(this.targetState);
+    }
   }
 
   private monitorValue() {
@@ -167,7 +194,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
           this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
         this.log.info('Gate requested to Open');
         this.currentState = this.hap.Characteristic.CurrentDoorState.OPENING;
-        this.gate.start();
+        this.gate.start('opening');
         this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
       }
     } else if (target === this.hap.Characteristic.TargetDoorState.CLOSED) {
@@ -176,7 +203,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
           this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
         this.log.info('Gate requested to Close');
         this.currentState = this.hap.Characteristic.CurrentDoorState.CLOSING;
-        this.gate.start();
+        this.gate.start('closing');
         this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
       }
     }

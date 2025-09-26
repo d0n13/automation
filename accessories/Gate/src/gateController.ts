@@ -22,6 +22,7 @@ export class GateController {
   private readonly log: Logging;
   private readonly mcp: mcp23009;
   private gatePostLightsOn = false;
+  private movementListener?: (direction: 'opening' | 'closing') => void;
   
   // Convert library boolean readings into numeric levels for consistent comparisons
   private normalizePinValue(raw: number | boolean): number {
@@ -30,6 +31,10 @@ export class GateController {
 
   private writeGatePostLights(on: boolean): void {
     rpio.write(GPIO_GATE_LIGHTS, on ? HIGH : LOW);
+  }
+
+  setMovementListener(listener: (direction: 'opening' | 'closing') => void): void {
+    this.movementListener = listener;
   }
 
   /**
@@ -54,7 +59,7 @@ export class GateController {
     this.log.info(this.name + ': SEA controller initialised');
   }
 
-  start(): void {
+  start(direction: 'opening' | 'closing' = 'opening'): void {
     // Preserve the user-selected light state before flashing
     const prevState = this.getGatePostLightsState();
 
@@ -74,6 +79,10 @@ export class GateController {
     this.mcp.pinWrite(START, HIGH);
     rpio.usleep(SLEEP_TIME);
     this.mcp.pinWrite(START, LOW);
+
+    if (direction) {
+      this.movementListener?.(direction);
+    }
   }
 
   hold(onoff: boolean): void {
@@ -88,7 +97,7 @@ export class GateController {
     setTimeout(() => {
       if (onoff === false) {
         if (!this.isClosed()) {
-          this.start();
+          this.start('closing');
         }
       }
     }, 1000);
