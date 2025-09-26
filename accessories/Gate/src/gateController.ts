@@ -21,10 +21,15 @@ export class GateController {
   private readonly name ='Gate Controller';
   private readonly log: Logging;
   private readonly mcp: mcp23009;
+  private gatePostLightsOn = false;
   
   // Convert library boolean readings into numeric levels for consistent comparisons
   private normalizePinValue(raw: number | boolean): number {
     return typeof raw === 'boolean' ? (raw ? HIGH : LOW) : raw;
+  }
+
+  private writeGatePostLights(on: boolean): void {
+    rpio.write(GPIO_GATE_LIGHTS, on ? HIGH : LOW);
   }
 
   /**
@@ -50,19 +55,20 @@ export class GateController {
   }
 
   start(): void {
-    // Store the current state of the gate lights
-    const prevState = rpio.read(GPIO_GATE_LIGHTS);
+    // Preserve the user-selected light state before flashing
+    const prevState = this.getGatePostLightsState();
 
     // Flash the gate lights quickly 5 times
     for (let i = 0; i < 5; i++) {
-      rpio.write(GPIO_GATE_LIGHTS, HIGH);
+      this.writeGatePostLights(true);
       rpio.msleep(80);
-      rpio.write(GPIO_GATE_LIGHTS, LOW);
+      this.writeGatePostLights(false);
       rpio.msleep(80);
     }
 
-    // Restore the previous state
-    rpio.write(GPIO_GATE_LIGHTS, prevState);
+    // Restore the light state exactly as it was
+    this.writeGatePostLights(prevState);
+    this.gatePostLightsOn = prevState;
 
     this.log.info(this.name + ': Start Pulse');
     this.mcp.pinWrite(START, HIGH);
@@ -98,7 +104,8 @@ export class GateController {
 
   gatePostLights(onoff: boolean): void {
 
-    rpio.write(GPIO_GATE_LIGHTS, !onoff ? LOW : HIGH);
+    this.gatePostLightsOn = onoff;
+    this.writeGatePostLights(onoff);
     const actionText = onoff ? 'Post Lights ON' : 'Post Lights OFF';
     this.log.info(this.name + ' ' + actionText);
   }
@@ -125,8 +132,7 @@ export class GateController {
   }
 
   getGatePostLightsState(): boolean {
-    // Read the current state of the gate post lights from hardware
-    return rpio.read(GPIO_GATE_LIGHTS) === HIGH;
+    return this.gatePostLightsOn;
   }
 
   // Expose raw pin reads for debugging (0 or 1)
