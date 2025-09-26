@@ -58,6 +58,10 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
   private monitorValue() {
 
+    const currentDoorCharacteristic = this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState);
+    const targetDoorCharacteristic = this.gateService.getCharacteristic(this.hap.Characteristic.TargetDoorState);
+    const pollIntervalMs = 500; // Poll slightly faster for responsive updates
+
     setInterval(() => {
 
       if (this.debug) {
@@ -66,32 +70,58 @@ export class GateOpenerAccessory implements AccessoryPlugin {
         this.log.debug(`Raw pins - OPEN: ${rawOpen}, CLOSED: ${rawClosed}`);
       }
 
-      let state;
+      const isOpenSensorActive = this.gate.isOpen();
+      const isClosedSensorActive = this.gate.isClosed();
 
-      if (this.gate.isOpen()) {
-        state = this.hap.Characteristic.CurrentDoorState.OPEN;
-      } else if (this.gate.isClosed()) {
-        state = this.hap.Characteristic.CurrentDoorState.CLOSED;
-      } else {
-        // If neither open nor closed, infer based on targetState
-        if (this.targetState === this.hap.Characteristic.TargetDoorState.OPEN) {
-          state = this.hap.Characteristic.CurrentDoorState.OPENING;
-        } else if (this.targetState === this.hap.Characteristic.TargetDoorState.CLOSED) {
+      let state = this.currentState;
+
+      if (isOpenSensorActive && !isClosedSensorActive) {
+        if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
+            this.targetState === this.hap.Characteristic.TargetDoorState.CLOSED) {
           state = this.hap.Characteristic.CurrentDoorState.CLOSING;
         } else {
-          state = this.currentState; // fallback
+          state = this.hap.Characteristic.CurrentDoorState.OPEN;
+        }
+      } else if (isClosedSensorActive && !isOpenSensorActive) {
+        if (this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
+            this.targetState === this.hap.Characteristic.TargetDoorState.OPEN) {
+          state = this.hap.Characteristic.CurrentDoorState.OPENING;
+        } else {
+          state = this.hap.Characteristic.CurrentDoorState.CLOSED;
+        }
+      } else if (!isOpenSensorActive && !isClosedSensorActive) {
+        if (this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
+            this.targetState === this.hap.Characteristic.TargetDoorState.OPEN) {
+          state = this.hap.Characteristic.CurrentDoorState.OPENING;
+        } else if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
+                   this.targetState === this.hap.Characteristic.TargetDoorState.CLOSED) {
+          state = this.hap.Characteristic.CurrentDoorState.CLOSING;
         }
       }
 
       if (state !== this.currentState) {
-
         this.log.debug('Gate state changed: ' + this.currentState + ' -> ' + state);
         this.currentState = state;
-        this.gateService
-          .getCharacteristic(this.hap.Characteristic.CurrentDoorState)
-          .updateValue(this.currentState);
+        currentDoorCharacteristic.updateValue(this.currentState);
       }
-    }, 1000); // Check every second
+
+      // Keep the target characteristic aligned with the detected motion/end state
+      let inferredTarget = this.targetState;
+      if (state === this.hap.Characteristic.CurrentDoorState.OPEN) {
+        inferredTarget = this.hap.Characteristic.TargetDoorState.OPEN;
+      } else if (state === this.hap.Characteristic.CurrentDoorState.CLOSED) {
+        inferredTarget = this.hap.Characteristic.TargetDoorState.CLOSED;
+      } else if (state === this.hap.Characteristic.CurrentDoorState.OPENING) {
+        inferredTarget = this.hap.Characteristic.TargetDoorState.OPEN;
+      } else if (state === this.hap.Characteristic.CurrentDoorState.CLOSING) {
+        inferredTarget = this.hap.Characteristic.TargetDoorState.CLOSED;
+      }
+
+      if (inferredTarget !== this.targetState) {
+        this.targetState = inferredTarget;
+        targetDoorCharacteristic.updateValue(this.targetState);
+      }
+    }, pollIntervalMs);
   }
 
   getCurrentGateState() {
