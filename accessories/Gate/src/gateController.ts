@@ -23,6 +23,7 @@ export class GateController {
   private readonly mcp: mcp23009;
   private gatePostLightsOn = false;
   private movementListener?: (direction: 'opening' | 'closing') => void;
+  private holdActive = false;
   
   // Convert library boolean readings into numeric levels for consistent comparisons
   private normalizePinValue(raw: number | boolean): number {
@@ -87,6 +88,7 @@ export class GateController {
 
   hold(onoff: boolean): void {
 
+    this.holdActive = onoff;
     // Logic is reversed as STOP state is active LOW - ie: STOP on CN1 is normally tied to ground
     const action = onoff? LOW: HIGH;
     const actionText = onoff? 'Holding': 'Normal';
@@ -138,6 +140,10 @@ export class GateController {
     // Return true when the 'CLOSED' input is active.
     const rawValue = this.normalizePinValue(this.mcp.pinRead(CLOSED));
     return rawValue === HIGH;
+  }
+
+  isHoldActive(): boolean {
+    return this.holdActive;
   }
 
   getGatePostLightsState(): boolean {
