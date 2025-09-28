@@ -24,6 +24,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
   private currentState;
   private targetState;
+  private obstructionDetected = false;
   private debug = false; // set to true to enable raw pin debug logs
 
   constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
@@ -83,6 +84,24 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     }
   }
 
+  private describeDoorState(state: number): string {
+    const { CurrentDoorState } = this.hap.Characteristic;
+    switch (state) {
+      case CurrentDoorState.OPEN:
+        return 'OPEN';
+      case CurrentDoorState.CLOSED:
+        return 'CLOSED';
+      case CurrentDoorState.OPENING:
+        return 'OPENING';
+      case CurrentDoorState.CLOSING:
+        return 'CLOSING';
+      case CurrentDoorState.STOPPED:
+        return 'STOPPED';
+      default:
+        return 'UNKNOWN';
+    }
+  }
+
   private monitorValue() {
 
     const currentDoorCharacteristic = this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState);
@@ -99,53 +118,58 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
       const isOpenSensorActive = this.gate.isOpen();
       const isClosedSensorActive = this.gate.isClosed();
+      const isHoldActive = this.gate.isHoldActive();
+      const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
+      const obstructionCharacteristic = this.gateService.getCharacteristic(this.hap.Characteristic.ObstructionDetected);
 
-      let state = this.currentState;
-
-      if (isOpenSensorActive && !isClosedSensorActive) {
-        if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
-            this.targetState === this.hap.Characteristic.TargetDoorState.CLOSED) {
-          state = this.hap.Characteristic.CurrentDoorState.CLOSING;
-        } else {
-          state = this.hap.Characteristic.CurrentDoorState.OPEN;
-        }
-      } else if (isClosedSensorActive && !isOpenSensorActive) {
-        if (this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
-            this.targetState === this.hap.Characteristic.TargetDoorState.OPEN) {
-          state = this.hap.Characteristic.CurrentDoorState.OPENING;
-        } else {
-          state = this.hap.Characteristic.CurrentDoorState.CLOSED;
-        }
-      } else if (!isOpenSensorActive && !isClosedSensorActive) {
-        if (this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
-            this.targetState === this.hap.Characteristic.TargetDoorState.OPEN) {
-          state = this.hap.Characteristic.CurrentDoorState.OPENING;
-        } else if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
-                   this.targetState === this.hap.Characteristic.TargetDoorState.CLOSED) {
-          state = this.hap.Characteristic.CurrentDoorState.CLOSING;
-        }
+      const shouldFlagObstruction = isHoldActive;
+      if (shouldFlagObstruction !== this.obstructionDetected) {
+        this.obstructionDetected = shouldFlagObstruction;
+        obstructionCharacteristic.updateValue(this.obstructionDetected);
       }
 
-      if (state !== this.currentState) {
-        this.log.debug('Gate state changed: ' + this.currentState + ' -> ' + state);
-        this.currentState = state;
+      let nextCurrent = this.currentState;
+      let nextTarget = this.targetState;
+
+      if (isHoldActive && !isClosedSensorActive) {
+        nextTarget = TargetDoorState.CLOSED;
+      }
+
+      if (isClosedSensorActive && !isOpenSensorActive) {
+        nextCurrent = CurrentDoorState.CLOSED;
+        nextTarget = TargetDoorState.CLOSED;
+      } else if (isOpenSensorActive && !isClosedSensorActive) {
+        const shouldRespectOpenSensor = !(this.currentState === CurrentDoorState.CLOSING ||
+          this.targetState === TargetDoorState.CLOSED);
+        if (shouldRespectOpenSensor) {
+          nextCurrent = CurrentDoorState.OPEN;
+          nextTarget = TargetDoorState.OPEN;
+        } else {
+          nextCurrent = CurrentDoorState.CLOSING;
+          nextTarget = TargetDoorState.CLOSED;
+        }
+      } else if (!isOpenSensorActive && !isClosedSensorActive) {
+        if (this.currentState === CurrentDoorState.OPENING ||
+            this.targetState === TargetDoorState.OPEN) {
+          nextCurrent = CurrentDoorState.OPENING;
+          nextTarget = TargetDoorState.OPEN;
+        } else if (this.currentState === CurrentDoorState.CLOSING ||
+                   this.targetState === TargetDoorState.CLOSED) {
+          nextCurrent = CurrentDoorState.CLOSING;
+          nextTarget = TargetDoorState.CLOSED;
+        }
+      } else if (isOpenSensorActive && isClosedSensorActive) {
+        nextCurrent = CurrentDoorState.STOPPED;
+      }
+
+      if (nextCurrent !== this.currentState) {
+        this.log.debug('Gate state changed: ' + this.describeDoorState(this.currentState) + ' (' + this.currentState + ') -> ' + this.describeDoorState(nextCurrent) + ' (' + nextCurrent + ')');
+        this.currentState = nextCurrent;
         currentDoorCharacteristic.updateValue(this.currentState);
       }
 
-      // Keep the target characteristic aligned with the detected motion/end state
-      let inferredTarget = this.targetState;
-      if (state === this.hap.Characteristic.CurrentDoorState.OPEN) {
-        inferredTarget = this.hap.Characteristic.TargetDoorState.OPEN;
-      } else if (state === this.hap.Characteristic.CurrentDoorState.CLOSED) {
-        inferredTarget = this.hap.Characteristic.TargetDoorState.CLOSED;
-      } else if (state === this.hap.Characteristic.CurrentDoorState.OPENING) {
-        inferredTarget = this.hap.Characteristic.TargetDoorState.OPEN;
-      } else if (state === this.hap.Characteristic.CurrentDoorState.CLOSING) {
-        inferredTarget = this.hap.Characteristic.TargetDoorState.CLOSED;
-      }
-
-      if (inferredTarget !== this.targetState) {
-        this.targetState = inferredTarget;
+      if (nextTarget !== this.targetState) {
+        this.targetState = nextTarget;
         targetDoorCharacteristic.updateValue(this.targetState);
       }
     }, pollIntervalMs);
@@ -211,7 +235,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
   handleObstructionDetectedGet() {
 
-    return false;
+    return this.obstructionDetected;
   }
 
   getServices(): Service[] {
