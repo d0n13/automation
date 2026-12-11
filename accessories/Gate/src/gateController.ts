@@ -24,7 +24,7 @@ export class GateController {
   private gatePostLightsOn = false;
   private movementListener?: (direction: 'opening' | 'closing') => void;
   private holdActive = false;
-  
+
   // Convert library boolean readings into numeric levels for consistent comparisons
   private normalizePinValue(raw: number | boolean): number {
     return typeof raw === 'boolean' ? (raw ? HIGH : LOW) : raw;
@@ -52,7 +52,7 @@ export class GateController {
 
     this.log.info(this.name + ': Configuring MCP23009 IO directions');
     this.mcp.configRegister(IODIR, 0x1F);     // 0b00011111 - 5 inputs, 3 outputs
-    // Non-inverted GPIO; limits are active-LOW and interpreted in software.
+    // Non-inverted GPIO; limits read active-HIGH in isLimitActive (PR #3 / Pi wiring).
     this.mcp.configRegister(IPOL, 0x00);
 
     this.mcp.pinWrite(START, LOW);
