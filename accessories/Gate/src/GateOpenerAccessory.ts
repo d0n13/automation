@@ -125,12 +125,18 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     direction: 'opening' | 'closing',
     isOpen: boolean,
     isClosed: boolean,
+    openLimitStable: boolean,
+    closedLimitStable: boolean,
     CurrentDoorState: typeof this.hap.Characteristic.CurrentDoorState,
   ): number {
     const { OPEN, CLOSED, OPENING, CLOSING } = CurrentDoorState;
 
-    if (this.destinationReached(direction, isOpen, isClosed)) {
-      return direction === 'opening' ? OPEN : CLOSED;
+    // Fully arrived only after debounced limit — never on a raw limit glitch mid-travel.
+    if (direction === 'opening' && openLimitStable && !closedLimitStable) {
+      return OPEN;
+    }
+    if (direction === 'closing' && closedLimitStable && !openLimitStable) {
+      return CLOSED;
     }
 
     const originActive = this.originLimitActive(direction);
@@ -150,10 +156,8 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       if (this.reversingMotion) {
         return direction === 'opening' ? CLOSING : OPENING;
       }
-      if (this.hasReleasedOriginLimit) {
-        return direction === 'opening' ? OPENING : CLOSING;
-      }
-      return direction === 'opening' ? CLOSED : OPEN;
+      this.hasReleasedOriginLimit = true;
+      return direction === 'opening' ? OPENING : CLOSING;
     }
 
     this.hasReleasedOriginLimit = true;
@@ -251,16 +255,14 @@ export class GateOpenerAccessory implements AccessoryPlugin {
         nextCurrent = CurrentDoorState.CLOSED;
         nextTarget = TargetDoorState.CLOSED;
         this.clearMotionTracking();
-      } else if (openLimitStable && !closedLimitStable) {
-        nextCurrent = CurrentDoorState.OPEN;
-        nextTarget = TargetDoorState.OPEN;
-        this.clearMotionTracking();
       } else if (this.pendingMotion === 'opening') {
         nextTarget = TargetDoorState.OPEN;
         nextCurrent = this.resolvePendingMotionCurrent(
           'opening',
           isOpenSensorActive,
           isClosedSensorActive,
+          openLimitStable,
+          closedLimitStable,
           CurrentDoorState,
         );
         if (nextCurrent === CurrentDoorState.OPEN) {
@@ -279,6 +281,8 @@ export class GateOpenerAccessory implements AccessoryPlugin {
           'closing',
           isOpenSensorActive,
           isClosedSensorActive,
+          openLimitStable,
+          closedLimitStable,
           CurrentDoorState,
         );
         if (nextCurrent === CurrentDoorState.CLOSED) {
@@ -291,6 +295,10 @@ export class GateOpenerAccessory implements AccessoryPlugin {
           this.clearMotionTracking();
           nextTarget = TargetDoorState.OPEN;
         }
+      } else if (openLimitStable && !closedLimitStable) {
+        nextCurrent = CurrentDoorState.OPEN;
+        nextTarget = TargetDoorState.OPEN;
+        this.clearMotionTracking();
       } else if (!isOpenSensorActive && !isClosedSensorActive) {
         nextCurrent = CurrentDoorState.STOPPED;
       } else if (isOpenSensorActive && isClosedSensorActive) {
