@@ -131,10 +131,9 @@ export class GateController {
   }
 
   private isLimitActive(pin: number): boolean {
-    // Pi-verified: at CLOSED limit raw GPIO is GP0=1 GP1=0 (IPOL=0); at OPEN, GP0=0 GP1=1.
-    // The SEA limit input pulls the line low when that limit is reached.
+    // Pi @ CLOSED limit (IPOL=0): GP0=0, GP1=1 → active-HIGH on GP1 when closed limit is made.
     const rawValue = this.normalizePinValue(this.mcp.pinRead(pin));
-    return rawValue === LOW;
+    return rawValue === HIGH;
   }
 
   isOpen(): boolean {
