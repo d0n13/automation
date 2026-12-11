@@ -1,6 +1,7 @@
 import {Logging} from 'homebridge';
 import mcp23009 from 'mcp23009';
 import rpio from 'rpio';
+import { MotionDir, shouldSkipEchoStartPulse } from './gateCommand';
 
 const GPIO_GATE_LIGHTS = 13;
 const GPIO_AUX_LIGHT = 11;
@@ -24,6 +25,9 @@ export class GateController {
   private gatePostLightsOn = false;
   private movementListener?: (direction: 'opening' | 'closing') => void;
   private holdActive = false;
+  /** After a reverse pulse, skip the opposite START so a HAP echo cannot undo it. */
+  private suppressUndoUntil = 0;
+  private suppressUndoDirection: MotionDir | null = null;
 
   // Convert library boolean readings into numeric levels for consistent comparisons
   private normalizePinValue(raw: number | boolean): number {
@@ -63,11 +67,20 @@ export class GateController {
   }
 
   /**
-   * Pulse the SEA START input (same pin for both directions).
-   * Skip the courtesy light flash on reverse so START is not delayed ~800ms
-   * after HomeKit has already switched to Closing/Opening.
+   * Pulse the SEA START input (MCP GP7) for both directions. Direction never
+   * skips the pulse — including closing while already moving.
+   * Skip the courtesy light flash on reverse so START is not delayed ~800ms.
+   * After reverse, skip the opposite START so a HAP echo cannot cancel it.
    */
-  start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean }): void {
+  start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean; reverse?: boolean }): void {
+    const now = Date.now();
+    if (shouldSkipEchoStartPulse(direction, this.suppressUndoUntil, this.suppressUndoDirection, now)) {
+      this.log.info(
+        this.name + ': Start Pulse skipped (HAP echo would undo reverse) GP7 START direction=' + direction,
+      );
+      return;
+    }
+
     const flash = opts?.flash !== false;
 
     if (flash) {
@@ -87,10 +100,18 @@ export class GateController {
       this.gatePostLightsOn = prevState;
     }
 
-    this.log.info(this.name + ': Start Pulse (' + direction + ')');
+    this.log.info(
+      this.name + ': Start Pulse GP7 START direction=' + direction +
+        ' reverse=' + !!opts?.reverse + ' flash=' + flash,
+    );
     this.mcp.pinWrite(START, HIGH);
     rpio.usleep(SLEEP_TIME);
     this.mcp.pinWrite(START, LOW);
+
+    if (opts?.reverse) {
+      this.suppressUndoUntil = Date.now() + 1500;
+      this.suppressUndoDirection = direction === 'closing' ? 'opening' : 'closing';
+    }
 
     if (direction) {
       this.movementListener?.(direction);

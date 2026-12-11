@@ -5,12 +5,13 @@ import {
   CharacteristicValue,
   HAP,
   Logging,
+  Perms,
   Service,
   CharacteristicEventTypes,
 } from 'homebridge';
 
 import {GateController} from './gateController';
-import { decideTargetCommand } from './gateCommand';
+import { decideTargetCommand, doorRequestFromRaw } from './gateCommand';
 import { manafacturer, version } from './settings';
 
 /** Poll interval for limit inputs and HomeKit state reconciliation. */
@@ -77,10 +78,19 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     this.monitorValue();
 
     // create handlers for required characteristics
+    // Current is read-only in HAP spec, but a retap while OPENING may write Current (2)
+    // instead of Target OPEN (0). Accept that write so it can pulse START.
     this.gateService.getCharacteristic(hap.Characteristic.CurrentDoorState)
-      .onGet(this.getCurrentGateState.bind(this));
+      .setProps({
+        perms: [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY, Perms.WRITE_RESPONSE],
+      })
+      .onGet(this.getCurrentGateState.bind(this))
+      .onSet(this.setCurrentGateState.bind(this));
 
     this.gateService.getCharacteristic(hap.Characteristic.TargetDoorState)
+      .setProps({
+        perms: [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY, Perms.WRITE_RESPONSE],
+      })
       .onGet(this.getTargetGateState.bind(this))
       .onSet(this.setTargetGateState.bind(this));
 
@@ -465,11 +475,23 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     return this.targetState ;
   }
 
-  setTargetGateState(value: CharacteristicValue) {
-    // value will be hap.Characteristic.TargetDoorState.OPEN (0) or CLOSED (1)
-    const target = Number(value);
+  /**
+   * HomeKit garage: Current OPENING (2) + Target OPEN (0). A second tap may write
+   * Target OPEN again, or Current (OPENING/CLOSING). Both must pulse START GP7.
+   * Return the real Target so hap-nodejs WRITE_RESPONSE does not stash OPEN after reverse.
+   */
+  setTargetGateState(value: CharacteristicValue): CharacteristicValue {
+    return this.applyDoorWrite(Number(value), 'Target');
+  }
+
+  setCurrentGateState(value: CharacteristicValue): CharacteristicValue {
+    return this.applyDoorWrite(Number(value), 'Current');
+  }
+
+  private applyDoorWrite(raw: number, source: 'Target' | 'Current'): CharacteristicValue {
     const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
-    const requested = target === TargetDoorState.OPEN ? 'open' : 'closed';
+    const requested = doorRequestFromRaw(raw);
+    const suppressOpenEcho = Date.now() < this.suppressOpenEchoUntil;
 
     const command = decideTargetCommand({
       requested,
@@ -478,14 +500,29 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       currentIsClosing: this.currentState === CurrentDoorState.CLOSING,
       isOpenLimit: this.gate.isOpen(),
       isClosedLimit: this.gate.isClosed(),
-      suppressOpenEcho: Date.now() < this.suppressOpenEchoUntil,
+      suppressOpenEcho,
     });
 
+    const cmdDetail = command.type === 'pulse'
+      ? `pulse ${command.direction} reverse=${command.reverse} reason=${command.reason}`
+      : command.type === 'snap'
+        ? `snap ${command.state}`
+        : `ignore ${command.reason}`;
+
+    this.log.info(
+      'Gate SET ' + source + ' raw=' + raw + ' (' + requested + ')' +
+        ' current=' + this.describeDoorState(this.currentState) + ' (' + this.currentState + ')' +
+        ' target=' + this.targetState +
+        ' pending=' + this.pendingMotion +
+        ' suppressEcho=' + suppressOpenEcho +
+        ' cmd=' + cmdDetail,
+    );
+
     if (command.type === 'ignore') {
-      this.log.info('Gate ignoring Target OPEN echo after reverse-to-close');
       this.targetState = TargetDoorState.CLOSED;
       this.publishTargetStateDeferred();
-      return;
+      this.publishCurrentState();
+      return source === 'Target' ? TargetDoorState.CLOSED : this.currentState;
     }
 
     if (command.type === 'snap') {
@@ -493,7 +530,8 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       this.targetState = command.state === 'open' ? TargetDoorState.OPEN : TargetDoorState.CLOSED;
       this.clearMotionTracking();
       this.publishCurrentState();
-      return;
+      this.publishTargetState();
+      return source === 'Target' ? this.targetState : this.currentState;
     }
 
     if (command.reverse) {
@@ -504,18 +542,24 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       this.log.info('Gate requested to Close');
     }
 
-    // Pulse START first (same pin both ways). Skip the ~800ms light flash on reverse so
-    // hardware gets the pulse immediately instead of after HomeKit already shows Closing.
-    this.gate.start(command.direction, { flash: !command.reverse });
+    // Pulse START first (same GP7 both ways). Never skip because direction is closing
+    // or the motor is already moving. Skip the ~800ms flash on reverse.
+    this.gate.start(command.direction, { flash: !command.reverse, reverse: command.reverse });
 
     if (command.reverse && command.direction === 'closing') {
       this.suppressOpenEchoUntil = Date.now() + 1500;
     }
 
-    // Defer Target publish: hap-nodejs writes the SET value back after onSet returns.
+    // Defer Target publish: hap-nodejs writes the SET value back after onSet unless
+    // WRITE_RESPONSE returns CLOSED below.
     this.beginPendingMotion(command.direction, { deferTargetPublish: true });
     this.currentState = this.currentStateForCommandedMotion(command.direction);
     this.publishCurrentState();
+
+    if (command.direction === 'closing') {
+      return source === 'Target' ? TargetDoorState.CLOSED : this.currentState;
+    }
+    return source === 'Target' ? TargetDoorState.OPEN : this.currentState;
   }
 
   handleObstructionDetectedGet() {
