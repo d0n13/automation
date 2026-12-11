@@ -66,10 +66,31 @@ export class GateController {
     this.log.info(this.name + ': SEA controller initialised');
   }
 
+  /** Courtesy flash on GPIO 13 (gate post lights). Does not drive SEA START. */
+  private flashCourtesyLights(): void {
+    const prevState = this.getGatePostLightsState();
+    for (let i = 0; i < 5; i++) {
+      this.writeGatePostLights(true);
+      rpio.msleep(80);
+      this.writeGatePostLights(false);
+      rpio.msleep(80);
+    }
+    this.writeGatePostLights(prevState);
+    this.gatePostLightsOn = prevState;
+  }
+
+  /** 500ms HIGH on MCP GP7 — the SEA START input for both open and close. */
+  private pulseStartPin(): void {
+    this.mcp.pinWrite(START, HIGH);
+    rpio.usleep(SLEEP_TIME);
+    this.mcp.pinWrite(START, LOW);
+  }
+
   /**
    * Pulse the SEA START input (MCP GP7) for both directions. Direction never
    * skips the pulse — including closing while already moving.
-   * Skip the courtesy light flash on reverse so START is not delayed ~800ms.
+   * Reverse (Opening or Closing) uses the same GP7 pulse and the same courtesy
+   * lights. START is pulsed first on reverse so GP7 is not delayed ~800ms.
    * After reverse, skip the opposite START so a HAP echo cannot cancel it.
    */
   start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean; reverse?: boolean }): void {
@@ -81,34 +102,29 @@ export class GateController {
       return;
     }
 
-    const flash = opts?.flash !== false;
-
-    if (flash) {
-      // Preserve the user-selected light state before flashing
-      const prevState = this.getGatePostLightsState();
-
-      // Flash the gate lights quickly 5 times
-      for (let i = 0; i < 5; i++) {
-        this.writeGatePostLights(true);
-        rpio.msleep(80);
-        this.writeGatePostLights(false);
-        rpio.msleep(80);
-      }
-
-      // Restore the light state exactly as it was
-      this.writeGatePostLights(prevState);
-      this.gatePostLightsOn = prevState;
-    }
+    const reverse = !!opts?.reverse;
+    // Opening reverse used to pass flash=false, so Home looked UI-only. Always flash
+    // on reverse — same lights as Closing reverse / idle start.
+    const flash = reverse || opts?.flash !== false;
 
     this.log.info(
       this.name + ': Start Pulse GP7 START direction=' + direction +
-        ' reverse=' + !!opts?.reverse + ' flash=' + flash,
+        ' reverse=' + reverse + ' flash=' + flash,
     );
-    this.mcp.pinWrite(START, HIGH);
-    rpio.usleep(SLEEP_TIME);
-    this.mcp.pinWrite(START, LOW);
 
-    if (opts?.reverse) {
+    if (reverse) {
+      this.pulseStartPin();
+      if (flash) {
+        this.flashCourtesyLights();
+      }
+    } else {
+      if (flash) {
+        this.flashCourtesyLights();
+      }
+      this.pulseStartPin();
+    }
+
+    if (reverse) {
       this.suppressUndoUntil = Date.now() + 1500;
       this.suppressUndoDirection = direction === 'closing' ? 'opening' : 'closing';
     }

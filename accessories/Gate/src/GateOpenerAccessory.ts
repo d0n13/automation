@@ -542,9 +542,9 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       this.log.info('Gate requested to Close');
     }
 
-    // Pulse START first (same GP7 both ways). Never skip because direction is closing
-    // or the motor is already moving. Skip the ~800ms flash on reverse.
-    this.gate.start(command.direction, { flash: !command.reverse, reverse: command.reverse });
+    // Same start() for Opening reverse as Closing reverse: GP7 START + courtesy lights.
+    // Never skip because direction is closing or the motor is already moving.
+    this.gate.start(command.direction, { reverse: command.reverse });
 
     if (command.reverse && command.direction === 'closing') {
       this.suppressOpenEchoUntil = Date.now() + 1500;
