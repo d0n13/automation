@@ -111,12 +111,6 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     return direction === 'opening' ? this.gate.isClosed() : this.gate.isOpen();
   }
 
-  private destinationReached(direction: 'opening' | 'closing', isOpen: boolean, isClosed: boolean): boolean {
-    return direction === 'opening'
-      ? isOpen && !isClosed
-      : isClosed && !isOpen;
-  }
-
   /**
    * While pendingMotion is set, derive current state from limits without locking OPENING/CLOSING
    * against hardware auto-reverse (e.g. pedestrian close during open).
