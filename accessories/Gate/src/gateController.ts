@@ -1,6 +1,7 @@
 import {Logging} from 'homebridge';
 import mcp23009 from 'mcp23009';
 import rpio from 'rpio';
+import { startActionSequence } from './gateStartSequence';
 
 const GPIO_GATE_LIGHTS = 13;
 const GPIO_AUX_LIGHT = 11;
@@ -62,26 +63,66 @@ export class GateController {
     this.log.info(this.name + ': SEA controller initialised');
   }
 
-  start(direction: 'opening' | 'closing' = 'opening'): void {
-    // Preserve the user-selected light state before flashing
+  /** Courtesy flash on GPIO 13. Blocks for the full blink so it is visible before motion. */
+  private flashCourtesyLights(): void {
     const prevState = this.getGatePostLightsState();
-
-    // Flash the gate lights quickly 5 times
     for (let i = 0; i < 5; i++) {
       this.writeGatePostLights(true);
       rpio.msleep(80);
       this.writeGatePostLights(false);
       rpio.msleep(80);
     }
-
-    // Restore the light state exactly as it was
     this.writeGatePostLights(prevState);
     this.gatePostLightsOn = prevState;
+  }
 
-    this.log.info(this.name + ': Start Pulse');
+  /** 500ms HIGH on MCP GP7 — the SEA START input for both open and close. */
+  private pulseStartPin(): void {
     this.mcp.pinWrite(START, HIGH);
     rpio.usleep(SLEEP_TIME);
     this.mcp.pinWrite(START, LOW);
+  }
+
+  /**
+   * Pulse CN1 STOP (MCP GP5 HOLD, active-low) without setting holdActive,
+   * so HomeKit does not snap to STOPPED.
+   */
+  private pulseHoldStop(): void {
+    this.mcp.pinWrite(HOLD, LOW);
+    rpio.usleep(SLEEP_TIME);
+    this.mcp.pinWrite(HOLD, HIGH);
+  }
+
+  /**
+   * Flash GPIO 13 first (and wait until that flash has run), then HOLD/START.
+   * Reverse-to-close: STOP (GP5) then START (GP7). Reverse-to-open: START only.
+   */
+  start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean; reverse?: boolean }): void {
+    const reverse = !!opts?.reverse;
+    const flash = reverse || opts?.flash !== false;
+    const holdStop = reverse && direction === 'closing';
+
+    this.log.info(
+      this.name + ': Courtesy flash then GP7 START direction=' + direction +
+        ' reverse=' + reverse + ' flash=' + flash + ' holdStop=' + holdStop,
+    );
+
+    for (const action of startActionSequence({ direction, reverse, flash: opts?.flash })) {
+      switch (action) {
+        case 'flash':
+          this.flashCourtesyLights();
+          break;
+        case 'holdStop':
+          this.pulseHoldStop();
+          rpio.usleep(200000);
+          break;
+        case 'startPulse':
+          this.pulseStartPin();
+          break;
+        default:
+          break;
+      }
+    }
 
     if (direction) {
       this.movementListener?.(direction);
