@@ -11,7 +11,7 @@ import {
 } from 'homebridge';
 
 import {GateController} from './gateController';
-import { decideTargetCommand, doorRequestFromRaw } from './gateCommand';
+import { decideTargetCommand, doorRequestFromRaw, ECHO_SUPPRESS_MS } from './gateCommand';
 import { manafacturer, version } from './settings';
 
 /** Poll interval for limit inputs and HomeKit state reconciliation. */
@@ -55,10 +55,10 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   /** Epoch ms when closed limit became continuously inactive; cleared when it makes. */
   private closedLimitInactiveSince: number | null = null;
   /**
-   * After OPEN-retap reverse-to-close, hap-nodejs writes the SET value (OPEN) back onto
-   * TargetDoorState. Ignore that echo so we do not pulse start('opening') and undo reverse.
+   * After reverse, ignore the opposite Target write so a second START cannot cancel SEA.
    */
   private suppressOpenEchoUntil = 0;
+  private suppressCloseEchoUntil = 0;
 
   constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
@@ -492,6 +492,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
     const requested = doorRequestFromRaw(raw);
     const suppressOpenEcho = Date.now() < this.suppressOpenEchoUntil;
+    const suppressCloseEcho = Date.now() < this.suppressCloseEchoUntil;
 
     const command = decideTargetCommand({
       requested,
@@ -501,6 +502,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       isOpenLimit: this.gate.isOpen(),
       isClosedLimit: this.gate.isClosed(),
       suppressOpenEcho,
+      suppressCloseEcho,
     });
 
     const cmdDetail = command.type === 'pulse'
@@ -515,14 +517,25 @@ export class GateOpenerAccessory implements AccessoryPlugin {
         ' target=' + this.targetState +
         ' pending=' + this.pendingMotion +
         ' suppressEcho=' + suppressOpenEcho +
+        ' suppressCloseEcho=' + suppressCloseEcho +
         ' cmd=' + cmdDetail,
     );
 
     if (command.type === 'ignore') {
-      this.targetState = TargetDoorState.CLOSED;
-      this.publishTargetStateDeferred();
+      if (command.reason === 'open-echo-after-reverse-to-close') {
+        this.targetState = TargetDoorState.CLOSED;
+        this.publishTargetStateDeferred();
+        this.publishCurrentState();
+        return source === 'Target' ? TargetDoorState.CLOSED : this.currentState;
+      }
+      if (command.reason === 'close-echo-after-reverse-to-open') {
+        this.targetState = TargetDoorState.OPEN;
+        this.publishTargetStateDeferred();
+        this.publishCurrentState();
+        return source === 'Target' ? TargetDoorState.OPEN : this.currentState;
+      }
       this.publishCurrentState();
-      return source === 'Target' ? TargetDoorState.CLOSED : this.currentState;
+      return source === 'Target' ? this.targetState : this.currentState;
     }
 
     if (command.type === 'snap') {
@@ -542,13 +555,17 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       this.log.info('Gate requested to Close');
     }
 
-    // Same start() for Opening reverse as Closing reverse: GP7 START + courtesy lights.
-    // Never skip because direction is closing or the motor is already moving.
-    this.gate.start(command.direction, { reverse: command.reverse });
-
-    if (command.reverse && command.direction === 'closing') {
-      this.suppressOpenEchoUntil = Date.now() + 1500;
+    // One 500ms GP7 START (same as the reverse that moved at 16:07). Arm echo
+    // ignore before start() so a HAP rewrite cannot pulse a second time.
+    if (command.reverse) {
+      const until = Date.now() + ECHO_SUPPRESS_MS;
+      if (command.direction === 'closing') {
+        this.suppressOpenEchoUntil = until;
+      } else {
+        this.suppressCloseEchoUntil = until;
+      }
     }
+    this.gate.start(command.direction, { reverse: command.reverse });
 
     // Defer Target publish: hap-nodejs writes the SET value back after onSet unless
     // WRITE_RESPONSE returns CLOSED below.

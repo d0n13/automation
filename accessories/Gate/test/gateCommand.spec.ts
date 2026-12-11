@@ -10,7 +10,12 @@ function pulse(
   pendingMotion: 'opening' | 'closing' | null,
   currentIsOpening = false,
   currentIsClosing = false,
-  extras: { isOpenLimit?: boolean; isClosedLimit?: boolean; suppressOpenEcho?: boolean } = {},
+  extras: {
+    isOpenLimit?: boolean;
+    isClosedLimit?: boolean;
+    suppressOpenEcho?: boolean;
+    suppressCloseEcho?: boolean;
+  } = {},
 ) {
   return decideTargetCommand({
     requested,
@@ -20,6 +25,7 @@ function pulse(
     isOpenLimit: extras.isOpenLimit ?? false,
     isClosedLimit: extras.isClosedLimit ?? false,
     suppressOpenEcho: extras.suppressOpenEcho,
+    suppressCloseEcho: extras.suppressCloseEcho,
   });
 }
 
@@ -99,6 +105,24 @@ assert.deepStrictEqual(
   pulse('opening', null, true, false, { suppressOpenEcho: true }),
   { type: 'ignore', reason: 'open-echo-after-reverse-to-close' },
   'Current OPENING echo after reverse-to-close must not pulse opening',
+);
+
+assert.deepStrictEqual(
+  pulse('closed', 'opening', true, false, { suppressCloseEcho: true }),
+  { type: 'ignore', reason: 'close-echo-after-reverse-to-open' },
+  'HAP CLOSED echo after reverse-to-open must not pulse closing',
+);
+
+assert.deepStrictEqual(
+  pulse('closing', 'opening', true, false, { suppressCloseEcho: true }),
+  { type: 'ignore', reason: 'close-echo-after-reverse-to-open' },
+  'Current CLOSING echo after reverse-to-open must not pulse closing',
+);
+
+assert.deepStrictEqual(
+  pulse('closed', 'opening', true, false, { suppressCloseEcho: false }),
+  { type: 'pulse', direction: 'closing', reverse: true, reason: 'close-while-opening' },
+  'Close while Opening after echo window must still pulse',
 );
 
 assert.deepStrictEqual(

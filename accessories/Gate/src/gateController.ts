@@ -1,7 +1,7 @@
 import {Logging} from 'homebridge';
 import mcp23009 from 'mcp23009';
 import rpio from 'rpio';
-import { MotionDir, shouldSkipEchoStartPulse } from './gateCommand';
+import { ECHO_SUPPRESS_MS, MotionDir, shouldSkipEchoStartPulse } from './gateCommand';
 
 const GPIO_GATE_LIGHTS = 13;
 const GPIO_AUX_LIGHT = 11;
@@ -87,11 +87,11 @@ export class GateController {
   }
 
   /**
-   * Pulse the SEA START input (MCP GP7) for both directions. Direction never
+   * Pulse the SEA START input (MCP GP7) once per command. Direction never
    * skips the pulse — including closing while already moving.
-   * Reverse (Opening or Closing) uses the same GP7 pulse and the same courtesy
-   * lights. START is pulsed first on reverse so GP7 is not delayed ~800ms.
-   * After reverse, skip the opposite START so a HAP echo cannot cancel it.
+   * Reverse: one 500ms GP7 pulse (same as the 16:07 reverse that moved the gate),
+   * then courtesy lights. Arm echo-skip before the pulse so a HAP rewrite cannot
+   * fire a second START and cancel SEA.
    */
   start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean; reverse?: boolean }): void {
     const now = Date.now();
@@ -103,9 +103,12 @@ export class GateController {
     }
 
     const reverse = !!opts?.reverse;
-    // Opening reverse used to pass flash=false, so Home looked UI-only. Always flash
-    // on reverse — same lights as Closing reverse / idle start.
     const flash = reverse || opts?.flash !== false;
+
+    if (reverse) {
+      this.suppressUndoUntil = now + ECHO_SUPPRESS_MS;
+      this.suppressUndoDirection = direction === 'closing' ? 'opening' : 'closing';
+    }
 
     this.log.info(
       this.name + ': Start Pulse GP7 START direction=' + direction +
@@ -122,11 +125,6 @@ export class GateController {
         this.flashCourtesyLights();
       }
       this.pulseStartPin();
-    }
-
-    if (reverse) {
-      this.suppressUndoUntil = Date.now() + 1500;
-      this.suppressUndoDirection = direction === 'closing' ? 'opening' : 'closing';
     }
 
     if (direction) {

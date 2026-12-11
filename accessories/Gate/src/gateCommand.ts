@@ -7,6 +7,9 @@ export type GateCommand =
   | { type: 'ignore'; reason: string }
   | { type: 'pulse'; direction: MotionDir; reverse: boolean; reason: string };
 
+/** Ignore the opposite Target write after reverse so a second START cannot cancel SEA. */
+export const ECHO_SUPPRESS_MS = 4000;
+
 /** HomeKit TargetDoorState is 0/1; CurrentDoorState is 0–4. A retap may write either. */
 export function doorRequestFromRaw(raw: number): DoorRequest {
   switch (raw) {
@@ -37,6 +40,7 @@ export function decideTargetCommand(input: {
   isOpenLimit: boolean;
   isClosedLimit: boolean;
   suppressOpenEcho?: boolean;
+  suppressCloseEcho?: boolean;
 }): GateCommand {
   const {
     requested,
@@ -46,6 +50,7 @@ export function decideTargetCommand(input: {
     isOpenLimit,
     isClosedLimit,
     suppressOpenEcho,
+    suppressCloseEcho,
   } = input;
 
   const movingOpen = pendingMotion === 'opening' || currentIsOpening;
@@ -62,6 +67,12 @@ export function decideTargetCommand(input: {
   // Do not require pendingMotion === 'closing': Current may still read OPENING when the echo arrives.
   if (suppressOpenEcho && wantsOpen) {
     return { type: 'ignore', reason: 'open-echo-after-reverse-to-close' };
+  }
+
+  // Closing reverse pulses opening; a Target CLOSED echo ~3s later was treated as
+  // close-while-opening and pulsed START again, which cancelled SEA (16:17:29 then 16:17:32).
+  if (suppressCloseEcho && wantsClose) {
+    return { type: 'ignore', reason: 'close-echo-after-reverse-to-open' };
   }
 
   // Reverse while moving beats limit snap (an open-limit glitch must not swallow OPENING reverse).
