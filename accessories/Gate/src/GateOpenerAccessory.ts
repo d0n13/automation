@@ -34,6 +34,11 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   private targetState;
   private obstructionDetected = false;
   private pendingMotion: 'opening' | 'closing' | null = null;
+  /** True once the origin limit released after an open command (closed limit when opening). */
+  private hasReleasedOriginLimit = false;
+  /** Hardware reversed mid-travel (e.g. pedestrian auto-close while opening). */
+  private reversingMotion = false;
+  private prevClosedLimitActive = false;
   /** Epoch ms when open limit became continuously active; cleared when it releases. */
   private openLimitActiveSince: number | null = null;
   /** Epoch ms when closed limit became continuously active; cleared when it releases. */
@@ -76,10 +81,14 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
   private clearMotionTracking(): void {
     this.pendingMotion = null;
+    this.hasReleasedOriginLimit = false;
+    this.reversingMotion = false;
   }
 
   private beginPendingMotion(direction: 'opening' | 'closing'): void {
     this.pendingMotion = direction;
+    this.hasReleasedOriginLimit = false;
+    this.reversingMotion = false;
 
     const desiredTarget = direction === 'opening'
       ? this.hap.Characteristic.TargetDoorState.OPEN
@@ -96,6 +105,59 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   private handleGateMovement(direction: 'opening' | 'closing') {
     this.log.debug('Gate movement initiated: ' + direction);
     this.beginPendingMotion(direction);
+  }
+
+  private originLimitActive(direction: 'opening' | 'closing'): boolean {
+    return direction === 'opening' ? this.gate.isClosed() : this.gate.isOpen();
+  }
+
+  private destinationReached(direction: 'opening' | 'closing', isOpen: boolean, isClosed: boolean): boolean {
+    return direction === 'opening'
+      ? isOpen && !isClosed
+      : isClosed && !isOpen;
+  }
+
+  /**
+   * While pendingMotion is set, derive current state from limits without locking OPENING/CLOSING
+   * against hardware auto-reverse (e.g. pedestrian close during open).
+   */
+  private resolvePendingMotionCurrent(
+    direction: 'opening' | 'closing',
+    isOpen: boolean,
+    isClosed: boolean,
+    CurrentDoorState: typeof this.hap.Characteristic.CurrentDoorState,
+  ): number {
+    const { OPEN, CLOSED, OPENING, CLOSING } = CurrentDoorState;
+
+    if (this.destinationReached(direction, isOpen, isClosed)) {
+      return direction === 'opening' ? OPEN : CLOSED;
+    }
+
+    const originActive = this.originLimitActive(direction);
+
+    if (originActive && (direction === 'opening' ? !isOpen : !isClosed)) {
+      if (this.hasReleasedOriginLimit) {
+        this.reversingMotion = true;
+        if (direction === 'opening') {
+          return CLOSED;
+        }
+        return OPEN;
+      }
+      return direction === 'opening' ? CLOSED : OPEN;
+    }
+
+    if (!isOpen && !isClosed) {
+      if (this.reversingMotion) {
+        return direction === 'opening' ? CLOSING : OPENING;
+      }
+      if (this.hasReleasedOriginLimit) {
+        return direction === 'opening' ? OPENING : CLOSING;
+      }
+      return direction === 'opening' ? CLOSED : OPEN;
+    }
+
+    this.hasReleasedOriginLimit = true;
+    return direction === 'opening' ? OPENING : CLOSING;
   }
 
   private updateLimitHoldTimestamps(isOpenActive: boolean, isClosedActive: boolean, now: number): void {
@@ -156,6 +218,16 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       const openLimitStable = this.isLimitStable(this.openLimitActiveSince, now);
       const closedLimitStable = this.isLimitStable(this.closedLimitActiveSince, now);
 
+      const closedLimitRising = isClosedSensorActive && !this.prevClosedLimitActive;
+      if (
+        this.pendingMotion === 'opening' &&
+        this.hasReleasedOriginLimit &&
+        closedLimitRising &&
+        !isOpenSensorActive
+      ) {
+        this.reversingMotion = true;
+      }
+      this.prevClosedLimitActive = isClosedSensorActive;
       const isHoldActive = this.gate.isHoldActive();
       const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
       const obstructionCharacteristic = this.gateService.getCharacteristic(this.hap.Characteristic.ObstructionDetected);
@@ -185,10 +257,40 @@ export class GateOpenerAccessory implements AccessoryPlugin {
         this.clearMotionTracking();
       } else if (this.pendingMotion === 'opening') {
         nextTarget = TargetDoorState.OPEN;
-        nextCurrent = CurrentDoorState.OPENING;
+        nextCurrent = this.resolvePendingMotionCurrent(
+          'opening',
+          isOpenSensorActive,
+          isClosedSensorActive,
+          CurrentDoorState,
+        );
+        if (nextCurrent === CurrentDoorState.OPEN) {
+          this.clearMotionTracking();
+        } else if (nextCurrent === CurrentDoorState.CLOSED) {
+          this.clearMotionTracking();
+          nextTarget = TargetDoorState.CLOSED;
+        } else if (this.reversingMotion && nextCurrent === CurrentDoorState.CLOSING) {
+          this.pendingMotion = 'closing';
+          this.hasReleasedOriginLimit = false;
+          this.reversingMotion = false;
+        }
       } else if (this.pendingMotion === 'closing') {
         nextTarget = TargetDoorState.CLOSED;
-        nextCurrent = CurrentDoorState.CLOSING;
+        nextCurrent = this.resolvePendingMotionCurrent(
+          'closing',
+          isOpenSensorActive,
+          isClosedSensorActive,
+          CurrentDoorState,
+        );
+        if (nextCurrent === CurrentDoorState.CLOSED) {
+          this.clearMotionTracking();
+        } else if (this.reversingMotion && nextCurrent === CurrentDoorState.OPENING) {
+          this.pendingMotion = 'opening';
+          this.hasReleasedOriginLimit = false;
+          this.reversingMotion = false;
+        } else if (this.reversingMotion && nextCurrent === CurrentDoorState.OPEN) {
+          this.clearMotionTracking();
+          nextTarget = TargetDoorState.OPEN;
+        }
       } else if (!isOpenSensorActive && !isClosedSensorActive) {
         nextCurrent = CurrentDoorState.STOPPED;
       } else if (isOpenSensorActive && isClosedSensorActive) {
