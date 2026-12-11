@@ -10,6 +10,7 @@ import {
 } from 'homebridge';
 
 import {GateController} from './gateController';
+import { decideTargetCommand } from './gateCommand';
 import { manafacturer, version } from './settings';
 
 /** Poll interval for limit inputs and HomeKit state reconciliation. */
@@ -52,6 +53,11 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   private openLimitInactiveSince: number | null = null;
   /** Epoch ms when closed limit became continuously inactive; cleared when it makes. */
   private closedLimitInactiveSince: number | null = null;
+  /**
+   * After OPEN-retap reverse-to-close, hap-nodejs writes the SET value (OPEN) back onto
+   * TargetDoorState. Ignore that echo so we do not pulse start('opening') and undo reverse.
+   */
+  private suppressOpenEchoUntil = 0;
 
   constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
@@ -94,7 +100,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     this.reversingMotion = false;
   }
 
-  private beginPendingMotion(direction: 'opening' | 'closing'): void {
+  private beginPendingMotion(direction: 'opening' | 'closing', opts?: { deferTargetPublish?: boolean }): void {
     this.pendingMotion = direction;
     this.hasReleasedOriginLimit = false;
     this.reversingMotion = false;
@@ -103,12 +109,34 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       ? this.hap.Characteristic.TargetDoorState.OPEN
       : this.hap.Characteristic.TargetDoorState.CLOSED;
 
-    if (this.targetState !== desiredTarget) {
-      this.targetState = desiredTarget;
-      this.gateService
-        .getCharacteristic(this.hap.Characteristic.TargetDoorState)
-        .updateValue(this.targetState);
+    this.targetState = desiredTarget;
+    if (opts?.deferTargetPublish) {
+      this.publishTargetStateDeferred();
+    } else if (
+      this.gateService.getCharacteristic(this.hap.Characteristic.TargetDoorState).value !== desiredTarget
+    ) {
+      this.publishTargetState();
     }
+  }
+
+  private publishTargetState(): void {
+    this.gateService
+      .getCharacteristic(this.hap.Characteristic.TargetDoorState)
+      .updateValue(this.targetState);
+  }
+
+  /**
+   * hap-nodejs handleSetRequest assigns this.value = requested SET value *after* onSet returns.
+   * Publish the real Target on the next tick so CLOSED wins over an OPEN retap.
+   */
+  private publishTargetStateDeferred(): void {
+    const target = this.targetState;
+    setImmediate(() => {
+      if (this.targetState !== target) {
+        return;
+      }
+      this.publishTargetState();
+    });
   }
 
   private handleGateMovement(direction: 'opening' | 'closing') {
@@ -441,64 +469,53 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     // value will be hap.Characteristic.TargetDoorState.OPEN (0) or CLOSED (1)
     const target = Number(value);
     const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
+    const requested = target === TargetDoorState.OPEN ? 'open' : 'closed';
 
-    this.targetState = target as number;
+    const command = decideTargetCommand({
+      requested,
+      pendingMotion: this.pendingMotion,
+      currentIsOpening: this.currentState === CurrentDoorState.OPENING,
+      currentIsClosing: this.currentState === CurrentDoorState.CLOSING,
+      isOpenLimit: this.gate.isOpen(),
+      isClosedLimit: this.gate.isClosed(),
+      suppressOpenEcho: Date.now() < this.suppressOpenEchoUntil,
+    });
 
-    if (target === TargetDoorState.OPEN) {
-      // Idle at open limit: no pulse. Do not snap if a close is already in progress.
-      if (this.gate.isOpen() && this.pendingMotion !== 'closing') {
-        this.currentState = CurrentDoorState.OPEN;
-        this.clearMotionTracking();
-        this.publishCurrentState();
-        return;
-      }
-      // Open retap while opening; SEA start pulse toggles direction.
-      // Current may still be CLOSED until the closed limit has been released for LIMIT_RELEASE_HOLD_MS.
-      if (
-        this.pendingMotion === 'opening' ||
-        this.currentState === CurrentDoorState.OPENING
-      ) {
-        this.log.info('Gate reverse requested (open while opening)');
-        this.beginPendingMotion('closing');
-        this.currentState = this.currentStateForCommandedMotion('closing');
-        this.gate.start('closing');
-        this.publishCurrentState();
-        return;
-      }
-      this.log.info('Gate requested to Open');
-      this.beginPendingMotion('opening');
-      this.currentState = this.currentStateForCommandedMotion('opening');
-      this.gate.start('opening');
+    if (command.type === 'ignore') {
+      this.log.info('Gate ignoring Target OPEN echo after reverse-to-close');
+      this.targetState = TargetDoorState.CLOSED;
+      this.publishTargetStateDeferred();
+      return;
+    }
+
+    if (command.type === 'snap') {
+      this.currentState = command.state === 'open' ? CurrentDoorState.OPEN : CurrentDoorState.CLOSED;
+      this.targetState = command.state === 'open' ? TargetDoorState.OPEN : TargetDoorState.CLOSED;
+      this.clearMotionTracking();
       this.publishCurrentState();
       return;
     }
 
-    if (target === TargetDoorState.CLOSED) {
-      // Idle at closed limit: no pulse. Do not snap if an open is already in progress
-      // (closed limit may still be made for a few hundred ms after the start pulse).
-      if (this.gate.isClosed() && this.pendingMotion !== 'opening') {
-        this.currentState = CurrentDoorState.CLOSED;
-        this.clearMotionTracking();
-        this.publishCurrentState();
-        return;
-      }
-      if (
-        this.pendingMotion === 'closing' ||
-        this.currentState === CurrentDoorState.CLOSING
-      ) {
-        this.log.info('Gate reverse requested (close while closing)');
-        this.beginPendingMotion('opening');
-        this.currentState = this.currentStateForCommandedMotion('opening');
-        this.gate.start('opening');
-        this.publishCurrentState();
-        return;
-      }
+    if (command.reverse) {
+      this.log.info('Gate reverse requested (' + command.reason + ')');
+    } else if (command.direction === 'opening') {
+      this.log.info('Gate requested to Open');
+    } else {
       this.log.info('Gate requested to Close');
-      this.beginPendingMotion('closing');
-      this.currentState = this.currentStateForCommandedMotion('closing');
-      this.gate.start('closing');
-      this.publishCurrentState();
     }
+
+    // Pulse START first (same pin both ways). Skip the ~800ms light flash on reverse so
+    // hardware gets the pulse immediately instead of after HomeKit already shows Closing.
+    this.gate.start(command.direction, { flash: !command.reverse });
+
+    if (command.reverse && command.direction === 'closing') {
+      this.suppressOpenEchoUntil = Date.now() + 1500;
+    }
+
+    // Defer Target publish: hap-nodejs writes the SET value back after onSet returns.
+    this.beginPendingMotion(command.direction, { deferTargetPublish: true });
+    this.currentState = this.currentStateForCommandedMotion(command.direction);
+    this.publishCurrentState();
   }
 
   handleObstructionDetectedGet() {

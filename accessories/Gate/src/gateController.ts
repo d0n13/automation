@@ -62,23 +62,32 @@ export class GateController {
     this.log.info(this.name + ': SEA controller initialised');
   }
 
-  start(direction: 'opening' | 'closing' = 'opening'): void {
-    // Preserve the user-selected light state before flashing
-    const prevState = this.getGatePostLightsState();
+  /**
+   * Pulse the SEA START input (same pin for both directions).
+   * Skip the courtesy light flash on reverse so START is not delayed ~800ms
+   * after HomeKit has already switched to Closing/Opening.
+   */
+  start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean }): void {
+    const flash = opts?.flash !== false;
 
-    // Flash the gate lights quickly 5 times
-    for (let i = 0; i < 5; i++) {
-      this.writeGatePostLights(true);
-      rpio.msleep(80);
-      this.writeGatePostLights(false);
-      rpio.msleep(80);
+    if (flash) {
+      // Preserve the user-selected light state before flashing
+      const prevState = this.getGatePostLightsState();
+
+      // Flash the gate lights quickly 5 times
+      for (let i = 0; i < 5; i++) {
+        this.writeGatePostLights(true);
+        rpio.msleep(80);
+        this.writeGatePostLights(false);
+        rpio.msleep(80);
+      }
+
+      // Restore the light state exactly as it was
+      this.writeGatePostLights(prevState);
+      this.gatePostLightsOn = prevState;
     }
 
-    // Restore the light state exactly as it was
-    this.writeGatePostLights(prevState);
-    this.gatePostLightsOn = prevState;
-
-    this.log.info(this.name + ': Start Pulse');
+    this.log.info(this.name + ': Start Pulse (' + direction + ')');
     this.mcp.pinWrite(START, HIGH);
     rpio.usleep(SLEEP_TIME);
     this.mcp.pinWrite(START, LOW);
