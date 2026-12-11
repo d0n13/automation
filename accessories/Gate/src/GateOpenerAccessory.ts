@@ -174,7 +174,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       if (nextCurrent !== this.currentState) {
         const rawOpen = this.gate.getRawOpenPin();
         const rawClosed = this.gate.getRawClosedPin();
-        this.log.info(`Limit inputs (IPOL): open=${rawOpen} closed=${rawClosed}`);
+        this.log.info(`Limit inputs raw (GP0=open GP1=closed): open=${rawOpen} closed=${rawClosed}`);
         this.log.debug('Gate state changed: ' + this.describeDoorState(this.currentState) + ' (' + this.currentState + ') -> ' + this.describeDoorState(nextCurrent) + ' (' + nextCurrent + ')');
         this.currentState = nextCurrent;
         currentDoorCharacteristic.updateValue(this.currentState);

@@ -7,8 +7,6 @@ const GPIO_AUX_LIGHT = 11;
 const MCP23009_ADDR = 0x27;
 const IODIR = 0x00;
 const IPOL = 0x01;
-/** GP0/GP1 limit inputs are active-low (SEA pulls to ground at limit); match gate_v2 IPOL. */
-const LIMIT_INPUT_POLARITY = 0x03;
 const START = 7;
 const PEDS = 6;
 const HOLD = 5;
@@ -54,7 +52,8 @@ export class GateController {
 
     this.log.info(this.name + ': Configuring MCP23009 IO directions');
     this.mcp.configRegister(IODIR, 0x1F);     // 0b00011111 - 5 inputs, 3 outputs
-    this.mcp.configRegister(IPOL, LIMIT_INPUT_POLARITY);
+    // Non-inverted GPIO; limits are active-LOW and interpreted in software.
+    this.mcp.configRegister(IPOL, 0x00);
 
     this.mcp.pinWrite(START, LOW);
     this.mcp.pinWrite(PEDS, LOW);
@@ -132,9 +131,10 @@ export class GateController {
   }
 
   private isLimitActive(pin: number): boolean {
-    // With IPOL set for GP0/GP1, an active limit reads HIGH (same as gate_v2 polarity).
+    // Pi-verified: at CLOSED limit raw GPIO is GP0=1 GP1=0 (IPOL=0); at OPEN, GP0=0 GP1=1.
+    // The SEA limit input pulls the line low when that limit is reached.
     const rawValue = this.normalizePinValue(this.mcp.pinRead(pin));
-    return rawValue === HIGH;
+    return rawValue === LOW;
   }
 
   isOpen(): boolean {
