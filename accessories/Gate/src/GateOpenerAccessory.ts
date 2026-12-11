@@ -35,8 +35,17 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     this.gate = gate;
     this.gate.setMovementListener(this.handleGateMovement.bind(this));
     this.gateService = new hap.Service.GarageDoorOpener(name);
-    this.currentState = hap.Characteristic.CurrentDoorState.CLOSED;
-    this.targetState = hap.Characteristic.TargetDoorState.CLOSED;
+    const { CurrentDoorState, TargetDoorState } = hap.Characteristic;
+    if (gate.isClosed() && !gate.isOpen()) {
+      this.currentState = CurrentDoorState.CLOSED;
+      this.targetState = TargetDoorState.CLOSED;
+    } else if (gate.isOpen() && !gate.isClosed()) {
+      this.currentState = CurrentDoorState.OPEN;
+      this.targetState = TargetDoorState.OPEN;
+    } else {
+      this.currentState = CurrentDoorState.CLOSED;
+      this.targetState = TargetDoorState.CLOSED;
+    }
 
     this.monitorValue();
 
