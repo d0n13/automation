@@ -2,6 +2,7 @@ import {Logging} from 'homebridge';
 import mcp23009 from 'mcp23009';
 import rpio from 'rpio';
 import { ECHO_SUPPRESS_MS, MotionDir, shouldSkipEchoStartPulse } from './gateCommand';
+import { startActionSequence } from './gateStartSequence';
 
 const GPIO_GATE_LIGHTS = 13;
 const GPIO_AUX_LIGHT = 11;
@@ -66,7 +67,7 @@ export class GateController {
     this.log.info(this.name + ': SEA controller initialised');
   }
 
-  /** Courtesy flash on GPIO 13 (gate post lights). Does not drive SEA START. */
+  /** Courtesy flash on GPIO 13. Blocks for the full blink so it is visible before motion. */
   private flashCourtesyLights(): void {
     const prevState = this.getGatePostLightsState();
     for (let i = 0; i < 5; i++) {
@@ -97,11 +98,8 @@ export class GateController {
   }
 
   /**
-   * Pulse the SEA START input (MCP GP7) once per command. Direction never
-   * skips the pulse — including closing while already moving.
-   * Reverse-to-open: one 500ms GP7 pulse (16:23 closing reverse still moves).
-   * Reverse-to-close: START while opening is ignored by SEA (16:24:47 one pulse,
-   * gate kept opening). Pulse STOP (GP5) then the same 500ms GP7 START.
+   * Flash GPIO 13 first (and wait until that flash has run), then HOLD/START.
+   * Reverse-to-close: STOP (GP5) then START (GP7). Reverse-to-open: START only.
    * Arm echo-skip before GPIO so a HAP rewrite cannot fire a second START.
    */
   start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean; reverse?: boolean }): void {
@@ -123,24 +121,25 @@ export class GateController {
     }
 
     this.log.info(
-      this.name + ': Start Pulse GP7 START direction=' + direction +
+      this.name + ': Courtesy flash then GP7 START direction=' + direction +
         ' reverse=' + reverse + ' flash=' + flash + ' holdStop=' + holdStop,
     );
 
-    if (reverse) {
-      if (holdStop) {
-        this.pulseHoldStop();
-        rpio.usleep(200000);
+    for (const action of startActionSequence({ direction, reverse, flash: opts?.flash })) {
+      switch (action) {
+        case 'flash':
+          this.flashCourtesyLights();
+          break;
+        case 'holdStop':
+          this.pulseHoldStop();
+          rpio.usleep(200000);
+          break;
+        case 'startPulse':
+          this.pulseStartPin();
+          break;
+        default:
+          break;
       }
-      this.pulseStartPin();
-      if (flash) {
-        this.flashCourtesyLights();
-      }
-    } else {
-      if (flash) {
-        this.flashCourtesyLights();
-      }
-      this.pulseStartPin();
     }
 
     if (direction) {
