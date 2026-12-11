@@ -1,12 +1,14 @@
 import {Logging} from 'homebridge';
 import mcp23009 from 'mcp23009';
 import rpio from 'rpio';
-import { runInThisContext } from 'vm';
 
 const GPIO_GATE_LIGHTS = 13;
 const GPIO_AUX_LIGHT = 11;
 const MCP23009_ADDR = 0x27;
 const IODIR = 0x00;
+const IPOL = 0x01;
+/** GP0/GP1 limit inputs are active-low (SEA pulls to ground at limit); match gate_v2 IPOL. */
+const LIMIT_INPUT_POLARITY = 0x03;
 const START = 7;
 const PEDS = 6;
 const HOLD = 5;
@@ -52,7 +54,7 @@ export class GateController {
 
     this.log.info(this.name + ': Configuring MCP23009 IO directions');
     this.mcp.configRegister(IODIR, 0x1F);     // 0b00011111 - 5 inputs, 3 outputs
-    // GP0/GP1 limits are driven active-HIGH by the SEA controller; IPOL inversion inverts HomeKit state.
+    this.mcp.configRegister(IPOL, LIMIT_INPUT_POLARITY);
 
     this.mcp.pinWrite(START, LOW);
     this.mcp.pinWrite(PEDS, LOW);
@@ -129,18 +131,18 @@ export class GateController {
     this.log.info(this.name + ' ' + actionText);
   }
 
-  isOpen(): boolean {
-    // The SEA controller input is considered active when HIGH.
-    // Return true when the 'OPEN' input is active.
-    const rawValue = this.normalizePinValue(this.mcp.pinRead(OPEN));
+  private isLimitActive(pin: number): boolean {
+    // With IPOL set for GP0/GP1, an active limit reads HIGH (same as gate_v2 polarity).
+    const rawValue = this.normalizePinValue(this.mcp.pinRead(pin));
     return rawValue === HIGH;
   }
 
+  isOpen(): boolean {
+    return this.isLimitActive(OPEN);
+  }
+
   isClosed(): boolean {
-    // The SEA controller input is considered active when HIGH.
-    // Return true when the 'CLOSED' input is active.
-    const rawValue = this.normalizePinValue(this.mcp.pinRead(CLOSED));
-    return rawValue === HIGH;
+    return this.isLimitActive(CLOSED);
   }
 
   isHoldActive(): boolean {

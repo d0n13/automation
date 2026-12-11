@@ -21,11 +21,11 @@ export class AUXLightAccessory implements AccessoryPlugin {
   private readonly informationService: Service;
   private readonly gate: GateController;
 
-  constructor(hap: HAP, log: Logging, name: string) {
+  constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
     this.log = log;
     this.name = name;
-    this.gate = new GateController(log);
+    this.gate = gate;
 
     this.switchService = new hap.Service.Lightbulb(name);
 

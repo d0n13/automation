@@ -41,7 +41,7 @@ export class SEAGateHomebridgePlatform implements StaticPlatformPlugin {
     callback([
       new GateLightAccessory(this.hap, this.log, 'Gate Lights', gateController),
       new DrivewayLightsAccessory(this.hap, this.log, 'Driveway Lights'),
-      new AUXLightAccessory(this.hap, this.log, 'Auxiliary Lights'),
+      new AUXLightAccessory(this.hap, this.log, 'Auxiliary Lights', gateController),
       new GateOpenerAccessory(this.hap, this.log, 'Gate', gateController),
       new GateHoldAccessory(this.hap, this.log, 'Gate Hold', gateController),
       // new GatePedestrianAccessory(this.hap, this.log, 'Pedestrian Hold'),
