@@ -191,7 +191,7 @@ export function reconcileGateDoorState(
   tracking: GateDoorTracking,
   sensors: GateDoorSensors,
 ): GateDoorTracking {
-  const { OPEN, CLOSED, CLOSING, STOPPED } = CurrentDoor;
+  const { OPEN, CLOSED, OPENING, CLOSING, STOPPED } = CurrentDoor;
   let next: GateDoorTracking = { ...tracking };
 
   if (next.pendingMotion === 'opening' && !sensors.isClosed) {
