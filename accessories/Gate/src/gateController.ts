@@ -7,9 +7,6 @@ const GPIO_GATE_LIGHTS = 13;
 const GPIO_AUX_LIGHT = 11;
 const MCP23009_ADDR = 0x27;
 const IODIR = 0x00;
-const IPOL = 0x01;
-/** GP0/GP1 limit inputs: pull-ups, active when switched to ground — invert for active-high reads */
-const LIMIT_INPUT_POLARITY = 0x03;
 const START = 7;
 const PEDS = 6;
 const HOLD = 5;
@@ -55,7 +52,7 @@ export class GateController {
 
     this.log.info(this.name + ': Configuring MCP23009 IO directions');
     this.mcp.configRegister(IODIR, 0x1F);     // 0b00011111 - 5 inputs, 3 outputs
-    this.mcp.configRegister(IPOL, LIMIT_INPUT_POLARITY);
+    // GP0/GP1 limits are driven active-HIGH by the SEA controller; IPOL inversion inverts HomeKit state.
 
     this.mcp.pinWrite(START, LOW);
     this.mcp.pinWrite(PEDS, LOW);
