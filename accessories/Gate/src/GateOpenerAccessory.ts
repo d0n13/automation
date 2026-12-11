@@ -158,14 +158,11 @@ export class GateOpenerAccessory implements AccessoryPlugin {
           nextTarget = TargetDoorState.CLOSED;
         }
       } else if (!isOpenSensorActive && !isClosedSensorActive) {
-        if (this.currentState === CurrentDoorState.OPENING ||
-            this.targetState === TargetDoorState.OPEN) {
+        // Between limits: follow requested target so Home shows OPENING/CLOSING while moving.
+        if (this.targetState === TargetDoorState.OPEN) {
           nextCurrent = CurrentDoorState.OPENING;
-          nextTarget = TargetDoorState.OPEN;
-        } else if (this.currentState === CurrentDoorState.CLOSING ||
-                   this.targetState === TargetDoorState.CLOSED) {
+        } else if (this.targetState === TargetDoorState.CLOSED) {
           nextCurrent = CurrentDoorState.CLOSING;
-          nextTarget = TargetDoorState.CLOSED;
         }
       } else if (isOpenSensorActive && isClosedSensorActive) {
         nextCurrent = CurrentDoorState.STOPPED;
