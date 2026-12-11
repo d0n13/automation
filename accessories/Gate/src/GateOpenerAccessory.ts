@@ -361,6 +361,20 @@ export class GateOpenerAccessory implements AccessoryPlugin {
         this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
         return;
       }
+      // Home retaps the open control while opening; SEA start pulse toggles direction.
+      if (
+        this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
+        this.pendingMotion === 'opening'
+      ) {
+        this.log.info('Gate reverse requested (open while opening)');
+        this.beginPendingMotion('closing');
+        this.currentState = this.gate.isOpen()
+          ? this.hap.Characteristic.CurrentDoorState.OPEN
+          : this.hap.Characteristic.CurrentDoorState.CLOSING;
+        this.gate.start('closing');
+        this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
+        return;
+      }
       if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSED ||
           this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
           this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
@@ -376,6 +390,19 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       if (this.gate.isClosed()) {
         this.currentState = this.hap.Characteristic.CurrentDoorState.CLOSED;
         this.clearMotionTracking();
+        this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
+        return;
+      }
+      if (
+        this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
+        this.pendingMotion === 'closing'
+      ) {
+        this.log.info('Gate reverse requested (close while closing)');
+        this.beginPendingMotion('opening');
+        this.currentState = this.gate.isClosed()
+          ? this.hap.Characteristic.CurrentDoorState.CLOSED
+          : this.hap.Characteristic.CurrentDoorState.OPENING;
+        this.gate.start('opening');
         this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
         return;
       }
