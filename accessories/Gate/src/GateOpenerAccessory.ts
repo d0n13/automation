@@ -555,8 +555,8 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       this.log.info('Gate requested to Close');
     }
 
-    // One 500ms GP7 START (same as the reverse that moved at 16:07). Arm echo
-    // ignore before start() so a HAP rewrite cannot pulse a second time.
+    // Reverse-to-close: STOP then 500ms GP7 (START alone is ignored while opening).
+    // Arm echo ignore before start() so a HAP rewrite cannot pulse a second time.
     if (command.reverse) {
       const until = Date.now() + ECHO_SUPPRESS_MS;
       if (command.direction === 'closing') {

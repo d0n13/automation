@@ -87,11 +87,22 @@ export class GateController {
   }
 
   /**
+   * Pulse CN1 STOP (MCP GP5 HOLD, active-low) without setting holdActive,
+   * so HomeKit does not snap to STOPPED.
+   */
+  private pulseHoldStop(): void {
+    this.mcp.pinWrite(HOLD, LOW);
+    rpio.usleep(SLEEP_TIME);
+    this.mcp.pinWrite(HOLD, HIGH);
+  }
+
+  /**
    * Pulse the SEA START input (MCP GP7) once per command. Direction never
    * skips the pulse — including closing while already moving.
-   * Reverse: one 500ms GP7 pulse (same as the 16:07 reverse that moved the gate),
-   * then courtesy lights. Arm echo-skip before the pulse so a HAP rewrite cannot
-   * fire a second START and cancel SEA.
+   * Reverse-to-open: one 500ms GP7 pulse (16:23 closing reverse still moves).
+   * Reverse-to-close: START while opening is ignored by SEA (16:24:47 one pulse,
+   * gate kept opening). Pulse STOP (GP5) then the same 500ms GP7 START.
+   * Arm echo-skip before GPIO so a HAP rewrite cannot fire a second START.
    */
   start(direction: 'opening' | 'closing' = 'opening', opts?: { flash?: boolean; reverse?: boolean }): void {
     const now = Date.now();
@@ -104,6 +115,7 @@ export class GateController {
 
     const reverse = !!opts?.reverse;
     const flash = reverse || opts?.flash !== false;
+    const holdStop = reverse && direction === 'closing';
 
     if (reverse) {
       this.suppressUndoUntil = now + ECHO_SUPPRESS_MS;
@@ -112,10 +124,14 @@ export class GateController {
 
     this.log.info(
       this.name + ': Start Pulse GP7 START direction=' + direction +
-        ' reverse=' + reverse + ' flash=' + flash,
+        ' reverse=' + reverse + ' flash=' + flash + ' holdStop=' + holdStop,
     );
 
     if (reverse) {
+      if (holdStop) {
+        this.pulseHoldStop();
+        rpio.usleep(200000);
+      }
       this.pulseStartPin();
       if (flash) {
         this.flashCourtesyLights();
