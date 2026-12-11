@@ -25,7 +25,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   private currentState;
   private targetState;
   private obstructionDetected = false;
-  private debug = false; // set to true to enable raw pin debug logs
+  private pendingMotion: 'opening' | 'closing' | null = null;
 
   constructor(hap: HAP, log: Logging, name: string, gate: GateController) {
 
@@ -36,13 +36,8 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     this.gate.setMovementListener(this.handleGateMovement.bind(this));
     this.gateService = new hap.Service.GarageDoorOpener(name);
     const { CurrentDoorState, TargetDoorState } = hap.Characteristic;
-    if (gate.isClosed() && !gate.isOpen()) {
-      this.currentState = CurrentDoorState.CLOSED;
-      this.targetState = TargetDoorState.CLOSED;
-    } else if (gate.isOpen() && !gate.isClosed()) {
-      this.currentState = CurrentDoorState.OPEN;
-      this.targetState = TargetDoorState.OPEN;
-    } else {
+    this.syncStateFromSensors();
+    if (this.currentState === undefined) {
       this.currentState = CurrentDoorState.CLOSED;
       this.targetState = TargetDoorState.CLOSED;
     }
@@ -68,6 +63,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
   }
 
   private handleGateMovement(direction: 'opening' | 'closing') {
+    this.pendingMotion = direction;
 
     const desiredCurrent = direction === 'opening'
       ? this.hap.Characteristic.CurrentDoorState.OPENING
@@ -90,6 +86,23 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       this.gateService
         .getCharacteristic(this.hap.Characteristic.TargetDoorState)
         .updateValue(this.targetState);
+    }
+  }
+
+  /** Drive current/target from limit inputs when exactly one limit is active. */
+  private syncStateFromSensors(): void {
+    const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
+    const isOpen = this.gate.isOpen();
+    const isClosed = this.gate.isClosed();
+
+    if (isClosed && !isOpen) {
+      this.currentState = CurrentDoorState.CLOSED;
+      this.targetState = TargetDoorState.CLOSED;
+      this.pendingMotion = null;
+    } else if (isOpen && !isClosed) {
+      this.currentState = CurrentDoorState.OPEN;
+      this.targetState = TargetDoorState.OPEN;
+      this.pendingMotion = null;
     }
   }
 
@@ -119,56 +132,59 @@ export class GateOpenerAccessory implements AccessoryPlugin {
 
     setInterval(() => {
 
-      if (this.debug) {
-        const rawOpen = this.gate.getRawOpenPin();
-        const rawClosed = this.gate.getRawClosedPin();
-        this.log.debug(`Raw pins - OPEN: ${rawOpen}, CLOSED: ${rawClosed}`);
-      }
-
       const isOpenSensorActive = this.gate.isOpen();
       const isClosedSensorActive = this.gate.isClosed();
       const isHoldActive = this.gate.isHoldActive();
       const { CurrentDoorState, TargetDoorState } = this.hap.Characteristic;
       const obstructionCharacteristic = this.gateService.getCharacteristic(this.hap.Characteristic.ObstructionDetected);
 
-      const shouldFlagObstruction = isHoldActive;
-      if (shouldFlagObstruction !== this.obstructionDetected) {
-        this.obstructionDetected = shouldFlagObstruction;
-        obstructionCharacteristic.updateValue(this.obstructionDetected);
+      if (this.obstructionDetected) {
+        this.obstructionDetected = false;
+        obstructionCharacteristic.updateValue(false);
       }
 
       let nextCurrent = this.currentState;
       let nextTarget = this.targetState;
 
-      if (isHoldActive && !isClosedSensorActive) {
+      if (isHoldActive) {
+        nextCurrent = CurrentDoorState.STOPPED;
+        if (!isClosedSensorActive) {
+          nextTarget = TargetDoorState.CLOSED;
+        }
+        this.pendingMotion = null;
+      } else if (this.pendingMotion === 'opening') {
+        nextTarget = TargetDoorState.OPEN;
+        if (isOpenSensorActive && !isClosedSensorActive) {
+          nextCurrent = CurrentDoorState.OPEN;
+          this.pendingMotion = null;
+        } else {
+          // Closed limit may stay on until the gate leaves the end stop; keep OPENING.
+          nextCurrent = CurrentDoorState.OPENING;
+        }
+      } else if (this.pendingMotion === 'closing') {
         nextTarget = TargetDoorState.CLOSED;
-      }
-
-      if (isClosedSensorActive && !isOpenSensorActive) {
+        if (isClosedSensorActive && !isOpenSensorActive) {
+          nextCurrent = CurrentDoorState.CLOSED;
+          this.pendingMotion = null;
+        } else {
+          nextCurrent = CurrentDoorState.CLOSING;
+        }
+      } else if (isClosedSensorActive && !isOpenSensorActive) {
         nextCurrent = CurrentDoorState.CLOSED;
         nextTarget = TargetDoorState.CLOSED;
       } else if (isOpenSensorActive && !isClosedSensorActive) {
-        const shouldRespectOpenSensor = !(this.currentState === CurrentDoorState.CLOSING ||
-          this.targetState === TargetDoorState.CLOSED);
-        if (shouldRespectOpenSensor) {
-          nextCurrent = CurrentDoorState.OPEN;
-          nextTarget = TargetDoorState.OPEN;
-        } else {
-          nextCurrent = CurrentDoorState.CLOSING;
-          nextTarget = TargetDoorState.CLOSED;
-        }
+        nextCurrent = CurrentDoorState.OPEN;
+        nextTarget = TargetDoorState.OPEN;
       } else if (!isOpenSensorActive && !isClosedSensorActive) {
-        // Between limits: follow requested target so Home shows OPENING/CLOSING while moving.
-        if (this.targetState === TargetDoorState.OPEN) {
-          nextCurrent = CurrentDoorState.OPENING;
-        } else if (this.targetState === TargetDoorState.CLOSED) {
-          nextCurrent = CurrentDoorState.CLOSING;
-        }
-      } else if (isOpenSensorActive && isClosedSensorActive) {
+        nextCurrent = CurrentDoorState.STOPPED;
+      } else {
         nextCurrent = CurrentDoorState.STOPPED;
       }
 
       if (nextCurrent !== this.currentState) {
+        const rawOpen = this.gate.getRawOpenPin();
+        const rawClosed = this.gate.getRawClosedPin();
+        this.log.info(`Limit inputs raw (GP0=open GP1=closed): open=${rawOpen} closed=${rawClosed}`);
         this.log.debug('Gate state changed: ' + this.describeDoorState(this.currentState) + ' (' + this.currentState + ') -> ' + this.describeDoorState(nextCurrent) + ' (' + nextCurrent + ')');
         this.currentState = nextCurrent;
         currentDoorCharacteristic.updateValue(this.currentState);
@@ -215,23 +231,36 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     // value will be hap.Characteristic.TargetDoorState.OPEN (0) or CLOSED (1)
     const target = Number(value);
 
-    // Store the requested target state so monitorValue can infer OPENING/CLOSING
     this.targetState = target as number;
 
     if (target === this.hap.Characteristic.TargetDoorState.OPEN) {
+      if (this.gate.isOpen()) {
+        this.currentState = this.hap.Characteristic.CurrentDoorState.OPEN;
+        this.pendingMotion = null;
+        this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
+        return;
+      }
       if (this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSED ||
           this.currentState === this.hap.Characteristic.CurrentDoorState.CLOSING ||
           this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
         this.log.info('Gate requested to Open');
+        this.pendingMotion = 'opening';
         this.currentState = this.hap.Characteristic.CurrentDoorState.OPENING;
         this.gate.start('opening');
         this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
       }
     } else if (target === this.hap.Characteristic.TargetDoorState.CLOSED) {
+      if (this.gate.isClosed()) {
+        this.currentState = this.hap.Characteristic.CurrentDoorState.CLOSED;
+        this.pendingMotion = null;
+        this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
+        return;
+      }
       if (this.currentState === this.hap.Characteristic.CurrentDoorState.OPEN ||
           this.currentState === this.hap.Characteristic.CurrentDoorState.OPENING ||
           this.currentState === this.hap.Characteristic.CurrentDoorState.STOPPED) {
         this.log.info('Gate requested to Close');
+        this.pendingMotion = 'closing';
         this.currentState = this.hap.Characteristic.CurrentDoorState.CLOSING;
         this.gate.start('closing');
         this.gateService.getCharacteristic(this.hap.Characteristic.CurrentDoorState).updateValue(this.currentState);
