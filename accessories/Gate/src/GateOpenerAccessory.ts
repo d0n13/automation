@@ -11,6 +11,11 @@ import {
 } from 'homebridge';
 
 import {GateController} from './gateController';
+import {
+  BOOT_CLOSE_DELAY_MS,
+  decideBootClose,
+  scheduleBootCloseCheck,
+} from './gateBootClose';
 import { decideTargetCommand, doorRequestFromRaw, ECHO_SUPPRESS_MS } from './gateCommand';
 import { manafacturer, version } from './settings';
 import {
@@ -52,6 +57,7 @@ export class GateOpenerAccessory implements AccessoryPlugin {
     openLimitInactiveSince: null,
     closedLimitInactiveSince: null,
   };
+
   /**
    * After reverse, ignore the opposite Target write so a second START cannot cancel SEA.
    */
@@ -100,6 +106,41 @@ export class GateOpenerAccessory implements AccessoryPlugin {
       .setCharacteristic(hap.Characteristic.SerialNumber, '3771fca0-8785-11ec-9a36-771ed0c01cd3')
       .setCharacteristic(hap.Characteristic.FirmwareRevision, version)
       .setCharacteristic(hap.Characteristic.Model, name);
+
+    this.scheduleBootCloseWorkaround();
+  }
+
+  /**
+   * One-shot 90s timer after accessory start: if the open limit is held, command a Close
+   * the same way as a normal Close (flash-before-START; HOLD if reverse is needed).
+   *
+   * Workaround for the hardware START pull-up (MCP23009 GP7 / R5 10k to 3.3V) holding
+   * START during Linux boot until 3.3V/MCP init. Not a substitute for moving R5/R6 to GND.
+   */
+  private scheduleBootCloseWorkaround(): void {
+    scheduleBootCloseCheck(() => {
+      this.runBootCloseCheck();
+    }, { delayMs: BOOT_CLOSE_DELAY_MS });
+  }
+
+  private runBootCloseCheck(): void {
+    const decision = decideBootClose({
+      isOpenLimit: this.gate.isOpen(),
+      isClosedLimit: this.gate.isClosed(),
+      pendingMotion: this.pendingMotion,
+    });
+    this.log.info(
+      'Gate boot close check: ' + decision.type + ' reason=' + decision.reason +
+        ' pending=' + this.pendingMotion,
+    );
+    if (decision.type !== 'close') {
+      return;
+    }
+    this.log.info('Gate requested to Close (boot workaround)');
+    this.gate.start(decision.direction, { reverse: decision.reverse });
+    this.beginPendingMotion(decision.direction, { deferTargetPublish: true });
+    this.currentState = this.currentStateForCommandedMotion(decision.direction);
+    this.publishCurrentState();
   }
 
   private readTracking(): GateDoorTracking {
